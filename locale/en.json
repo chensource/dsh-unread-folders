@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Unread completions",
+    "description": "Shows the unread completed session count after each workspace folder name."
+  }
+}
