@@ -79,7 +79,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'uiWorkspace', 'contextMenus'],
       apply(ctx) {
         ctx.effect(() => {
           if (!document.getElementById(STYLE_ID)) {
@@ -144,6 +144,22 @@ window.__ModuleLoader__.load({
           id: 'dsh-unread-folders',
           order: 20,
         }, BadgeSource))
+
+        // 「删除会话」菜单项：核心没有删除接口，这里复用归档把会话从列表隐藏，可从「已归档」恢复。
+        ctx.effect(() => ctx.contextMenus.register({
+          id: 'unread-folders.delete',
+          target: 'session',
+          order: 700,
+          resolve: target => [{
+            id: 'delete',
+            label: '删除会话',
+            icon: { key: 'workspace.delete' },
+            danger: true,
+            separatorBefore: true,
+            failureLabel: '删除会话失败',
+            run: () => ctx.uiWorkspace.archiveSession(target.sessionId),
+          }],
+        }), 'dsh-unread-folders: delete menu')
       },
     }
   },

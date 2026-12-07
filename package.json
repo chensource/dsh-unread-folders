@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-unread-folders",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "在每个工作区文件夹名字后面显示还没点开的完成会话数。",
@@ -26,7 +26,8 @@
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-workspace",
-        "@deepseek-ai/dsh-api-session-controller"
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-context-menu"
       ]
     }
   }
