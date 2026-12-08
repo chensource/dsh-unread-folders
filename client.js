@@ -5,55 +5,93 @@ window.__ModuleLoader__.load({
     const { useLayoutEffect } = React
 
     const STYLE_ID = 'dsh-unread-folders-style'
-    let latest = new Map()
+    let latest = { counts: new Map(), running: new Set() }
 
-    function countsOf(workspaces, status) {
+    function snapshot(workspaces, status) {
       const counts = new Map()
+      const running = new Set()
       const seen = new Set()
       const archived = new Set(workspaces?.archivedSessionIds ?? [])
       const items = Array.isArray(workspaces?.items) ? workspaces.items : []
       for (const workspace of items) {
         let count = 0
+        let busy = false
         for (const id of workspace.sessionIds ?? []) {
-          if (archived.has(id) || status?.get(id)?.completionUnread !== true) continue
-          seen.add(id)
-          count += 1
+          if (archived.has(id)) continue
+          const value = status?.get(id)
+          if (!value) continue
+          if (value.running === true) {
+            seen.add(id)
+            busy = true
+            continue
+          }
+          if (value.completionUnread === true) {
+            seen.add(id)
+            count += 1
+          }
         }
         if (count > 0) counts.set(String(workspace.workspaceId), count)
+        if (busy) running.add(String(workspace.workspaceId))
       }
       let loose = 0
+      let looseBusy = false
       if (status && typeof status.forEach === 'function') {
         status.forEach((value, id) => {
-          if (value?.completionUnread !== true || seen.has(id) || archived.has(id)) return
-          loose += 1
+          if (seen.has(id) || archived.has(id)) return
+          if (value?.running === true) looseBusy = true
+          else if (value?.completionUnread === true) loose += 1
         })
       }
       if (loose > 0) counts.set('', loose)
-      return counts
+      if (looseBusy) running.set('', true)
+      return { counts, running }
     }
 
-    function paint(counts) {
-      latest = counts
+    function parts(row) {
+      const title = row.querySelector(':scope > [class*="projectText"] > [class*="title"]')
+      const host = title || row
+      let name = host.querySelector(':scope > .dsh-unread-folders-name')
+      if (title && !name) {
+        name = document.createElement('span')
+        name.className = 'dsh-unread-folders-name'
+        while (title.firstChild) name.appendChild(title.firstChild)
+        title.appendChild(name)
+      }
+      let spin = host.querySelector(':scope > .dsh-unread-folders-spin')
+      if (!spin) {
+        spin = document.createElement('span')
+        spin.className = 'dsh-unread-folders-spin'
+        spin.setAttribute('aria-hidden', 'true')
+        spin.title = '这个文件夹里有会话正在运行'
+      }
+      let badge = host.querySelector(':scope > .dsh-unread-folders-badge')
+      if (!badge) {
+        badge = document.createElement('span')
+        badge.className = 'dsh-unread-folders-badge'
+      }
+      if (title) {
+        const last = title.lastElementChild
+        const prev = last ? last.previousElementSibling : null
+        if (last !== badge || prev !== spin) {
+          title.appendChild(spin)
+          title.appendChild(badge)
+        }
+      }
+      return { spin, badge }
+    }
+
+    function paint(state) {
+      latest = state
       const rows = document.querySelectorAll('[data-row-key^="workspace:"]')
       const used = new Set()
       rows.forEach(row => {
         const key = row.getAttribute('data-row-key').slice('workspace:'.length)
-        const count = counts.get(key) || 0
-        let badge = row.querySelector(':scope > [class*="projectText"] > [class*="title"] > .dsh-unread-folders-badge')
-        if (!badge) {
-          const title = row.querySelector(':scope > [class*="projectText"] > [class*="title"]')
-          badge = document.createElement('span')
-          badge.className = 'dsh-unread-folders-badge'
-          if (title) {
-            const name = document.createElement('span')
-            name.className = 'dsh-unread-folders-name'
-            while (title.firstChild) name.appendChild(title.firstChild)
-            title.appendChild(name)
-            title.appendChild(badge)
-          }
-          else row.appendChild(badge)
-        }
+        const count = state.counts.get(key) || 0
+        const busy = state.running.has(key)
+        const { spin, badge } = parts(row)
+        used.add(spin)
         used.add(badge)
+        spin.hidden = !busy
         if (count > 0) {
           badge.textContent = String(count)
           badge.hidden = false
@@ -64,6 +102,9 @@ window.__ModuleLoader__.load({
           badge.removeAttribute('title')
         }
       })
+      document.querySelectorAll('.dsh-unread-folders-spin').forEach(node => {
+        if (!used.has(node)) node.remove()
+      })
       document.querySelectorAll('.dsh-unread-folders-badge').forEach(badge => {
         if (!used.has(badge)) badge.remove()
       })
@@ -73,7 +114,7 @@ window.__ModuleLoader__.load({
       const workspaces = props.useWorkspaces ? props.useWorkspaces(value => value) : undefined
       const status = props.useSessionStatus ? props.useSessionStatus(value => value) : undefined
       useLayoutEffect(() => {
-        paint(countsOf(workspaces, status))
+        paint(snapshot(workspaces, status))
       })
       return null
     }
@@ -111,12 +152,32 @@ window.__ModuleLoader__.load({
               '  font-variant-numeric: tabular-nums;',
               '}',
               '.dsh-unread-folders-badge[hidden] { display: none !important; }',
+              '.dsh-unread-folders-spin {',
+              '  flex: none;',
+              '  width: 11px;',
+              '  height: 11px;',
+              '  margin-left: 6px;',
+              '  box-sizing: border-box;',
+              '  border-radius: 50%;',
+              '  border: 1.5px solid currentColor;',
+              '  border-right-color: transparent;',
+              '  opacity: 0.75;',
+              '  animation: dsh-unread-folders-spin 0.8s linear infinite;',
+              '}',
+              '.dsh-unread-folders-spin[hidden] { display: none !important; }',
+              '@keyframes dsh-unread-folders-spin {',
+              '  to { transform: rotate(360deg); }',
+              '}',
+              '@media (prefers-reduced-motion: reduce) {',
+              '  .dsh-unread-folders-spin { animation: none; }',
+              '}',
             ].join('\n')
             document.head.appendChild(style)
           }
           return () => {
             document.getElementById(STYLE_ID)?.remove()
             document.querySelectorAll('.dsh-unread-folders-badge').forEach(node => node.remove())
+            document.querySelectorAll('.dsh-unread-folders-spin').forEach(node => node.remove())
             document.querySelectorAll('.dsh-unread-folders-name').forEach(name => {
               const parent = name.parentElement
               if (!parent) return
