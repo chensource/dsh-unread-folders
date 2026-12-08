@@ -7,6 +7,26 @@ window.__ModuleLoader__.load({
     const STYLE_ID = 'dsh-unread-folders-style'
     let latest = { counts: new Map(), running: new Set(), runningCounts: new Map() }
 
+    // 「置顶文件夹」：核心没有工作区置顶接口，这里把置顶名单存在 localStorage，
+    // 用 workspace/insertBefore 把文件夹挪到置顶块末尾，并在名字后面挂一个「置顶」标签。
+    const PIN_KEY = 'dsh-unread-folders.pins'
+    let pinned = readPins()
+    function readPins() {
+      try {
+        const raw = window.localStorage.getItem(PIN_KEY)
+        const list = raw ? JSON.parse(raw) : []
+        return Array.isArray(list) ? list.map(String) : []
+      } catch {
+        return []
+      }
+    }
+    function writePins(list) {
+      try { window.localStorage.setItem(PIN_KEY, JSON.stringify(list)) } catch { /* 隐私模式忽略 */ }
+    }
+    function isPinned(id) {
+      return pinned.includes(String(id))
+    }
+
     // 「有新消息的文件夹置顶」：记录上一轮活跃集合，只对「刚变活跃」的工作区做一次上移，
     // 顺序写入核心的 workspace registry（与拖拽排序同一个接口），刷新后依然有效。
     let pluginCtx = null
@@ -39,7 +59,9 @@ window.__ModuleLoader__.load({
         const index = lastOrder.indexOf(id)
         if (index <= 0) continue
         promoted.add(id)
-        const anchor = lastOrder.find(other => other !== id)
+        // 置顶块永远在最上面：活跃置顶只能排到置顶块末尾，非置顶的排到第一个非置顶位
+        const anchor = lastOrder.find(other => other !== id && !isPinned(other))
+          ?? lastOrder.find(other => other !== id)
         if (anchor === undefined) continue
         promoting = true
         Promise.resolve()
@@ -47,6 +69,41 @@ window.__ModuleLoader__.load({
           .catch(error => console.warn('[dsh-unread-folders] 置顶失败', error))
           .finally(() => { promoting = false; setTimeout(pumpPromotions, 400) })
         return
+      }
+    }
+
+    function labelOf(id) {
+      const item = (Array.isArray(lastItems) ? lastItems : []).find(entry => String(entry.workspaceId) === String(id))
+      if (!item) return ''
+      return item.title || baseName(item.path) || ''
+    }
+
+    // 置顶：写名单 + 挪到置顶块末尾（第一个非置顶工作区之前），顺序落到核心 registry。
+    function setPinned(workspaceId, want) {
+      const id = String(workspaceId)
+      if (want) {
+        if (!pinned.includes(id)) {
+          pinned = pinned.concat(id)
+          writePins(pinned)
+        }
+        promoted.delete(id)
+        const service = workspaceService()
+        const anchor = lastOrder.find(other => other !== id && !isPinned(other))
+        if (service && anchor) {
+          Promise.resolve()
+            .then(() => service.insertBefore(id, anchor))
+            .catch(error => console.warn('[dsh-unread-folders] 置顶失败', error))
+            .finally(() => paint(latest))
+        } else {
+          paint(latest)
+        }
+        const label = labelOf(id)
+        toast(label ? '已置顶「' + label + '」' : '已置顶')
+      } else {
+        pinned = pinned.filter(other => other !== id)
+        writePins(pinned)
+        paint(latest)
+        toast('已取消置顶')
       }
     }
 
@@ -64,7 +121,7 @@ window.__ModuleLoader__.load({
       }
       const fresh = []
       for (const id of lastOrder) {
-        if (active.has(id) && !prevActive.has(id) && !promoted.has(id)) fresh.push(id)
+        if (active.has(id) && !prevActive.has(id) && !promoted.has(id) && !isPinned(id)) fresh.push(id)
       }
       prevActive = active
       if (!fresh.length) return
@@ -254,6 +311,13 @@ window.__ModuleLoader__.load({
         while (title.firstChild) name.appendChild(title.firstChild)
         title.appendChild(name)
       }
+      let pin = host.querySelector(':scope > .dsh-unread-folders-pin')
+      if (!pin) {
+        pin = document.createElement('span')
+        pin.className = 'dsh-unread-folders-pin'
+        pin.textContent = '置顶'
+        pin.title = '已置顶，右键可取消置顶'
+      }
       let spin = host.querySelector(':scope > .dsh-unread-folders-spin')
       if (!spin) {
         spin = document.createElement('span')
@@ -269,12 +333,14 @@ window.__ModuleLoader__.load({
       if (title) {
         const last = title.lastElementChild
         const prev = last ? last.previousElementSibling : null
-        if (last !== badge || prev !== spin) {
+        const prev2 = prev ? prev.previousElementSibling : null
+        if (last !== badge || prev !== spin || prev2 !== pin) {
+          title.appendChild(pin)
           title.appendChild(spin)
           title.appendChild(badge)
         }
       }
-      return { spin, badge }
+      return { pin, spin, badge }
     }
 
     function paint(state) {
@@ -285,9 +351,11 @@ window.__ModuleLoader__.load({
         const key = row.getAttribute('data-row-key').slice('workspace:'.length)
         const count = state.counts.get(key) || 0
         const busyCount = state.runningCounts?.get(key) || 0
-        const { spin, badge } = parts(row)
+        const { pin, spin, badge } = parts(row)
+        used.add(pin)
         used.add(spin)
         used.add(badge)
+        pin.hidden = !isPinned(key)
         spin.hidden = busyCount === 0
         if (busyCount > 0) spin.title = '这个文件夹里有 ' + busyCount + ' 个会话正在运行'
         if (count > 0) {
@@ -299,6 +367,9 @@ window.__ModuleLoader__.load({
           badge.hidden = true
           badge.removeAttribute('title')
         }
+      })
+      document.querySelectorAll('.dsh-unread-folders-pin').forEach(node => {
+        if (!used.has(node)) node.remove()
       })
       document.querySelectorAll('.dsh-unread-folders-spin').forEach(node => {
         if (!used.has(node)) node.remove()
@@ -353,6 +424,21 @@ window.__ModuleLoader__.load({
               '  font-variant-numeric: tabular-nums;',
               '}',
               '.dsh-unread-folders-badge[hidden] { display: none !important; }',
+              '.dsh-unread-folders-pin {',
+              '  flex: none;',
+              '  margin-left: 6px;',
+              '  padding: 0 4px;',
+              '  height: 14px;',
+              '  box-sizing: border-box;',
+              '  border: 1px solid currentColor;',
+              '  border-radius: 3px;',
+              '  font-size: 9px;',
+              '  line-height: 12px;',
+              '  letter-spacing: 0.5px;',
+              '  opacity: 0.55;',
+              '  white-space: nowrap;',
+              '}',
+              '.dsh-unread-folders-pin[hidden] { display: none !important; }',
               '.dsh-unread-folders-spin {',
               '  flex: none;',
               '  width: 11px;',
@@ -378,6 +464,7 @@ window.__ModuleLoader__.load({
           return () => {
             document.getElementById(STYLE_ID)?.remove()
             document.querySelectorAll('.dsh-unread-folders-badge').forEach(node => node.remove())
+            document.querySelectorAll('.dsh-unread-folders-pin').forEach(node => node.remove())
             document.querySelectorAll('.dsh-unread-folders-spin').forEach(node => node.remove())
             document.querySelectorAll('.dsh-unread-folders-name').forEach(name => {
               const parent = name.parentElement
@@ -449,6 +536,27 @@ window.__ModuleLoader__.load({
             }]
           },
         }), 'dsh-unread-folders: move menu')
+
+        // 「置顶文件夹」菜单项：核心没有工作区置顶接口，这里用置顶名单（localStorage）
+        // + workspace/insertBefore 把文件夹挪到置顶块末尾，名字后挂「置顶」标签；
+        // 活跃自动置顶只在非置顶块内排序，不会把置顶的挤下去。
+        ctx.effect(() => ctx.contextMenus.register({
+          id: 'unread-folders.pin',
+          target: 'workspace',
+          order: 250,
+          resolve: target => {
+            const raw = target && (target.workspaceId ?? (target.value && target.value.workspaceId))
+            const id = raw === undefined || raw === null ? '' : String(raw)
+            if (!id) return []
+            const on = isPinned(id)
+            return [{
+              id: 'toggle-pin',
+              label: on ? '取消置顶' : '置顶文件夹',
+              icon: { key: on ? 'workspace.unpin' : 'workspace.pin' },
+              run: () => setPinned(id, !on),
+            }]
+          },
+        }), 'dsh-unread-folders: pin menu')
       },
     }
   },

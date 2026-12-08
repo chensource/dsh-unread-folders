@@ -31,6 +31,13 @@ DSH 侧边栏插件：在每个工作区文件夹名字后面显示"已完成但
 - 核心不允许把会话挪到别的工作区：会话归属由它的工作目录决定（`attachSession` 校验 `header.cwd === workspace.path`），`workspace/insertSessionBefore` 也只能在本工作区内排序。
 - 所以这里做成「在新文件夹继续」：右键 → **移动到文件夹** → 选目标文件夹 → `session/create({ workspaceId })` 新开一个会话，再用 `session/prompt` 把原会话最近的消息（最多 16 条文本，截断到 6000 字符）作为交接文本发过去，最后 `uiWorkspace.openSession()` 切到新会话。原会话保留在原文件夹。
 
+## 文件夹右键菜单「置顶文件夹」（0.6.0）
+
+- 文件夹右键 → **置顶文件夹** / **取消置顶**（`ctx.contextMenus.register({ target: 'workspace' })`）。
+- 置顶名单存在 `localStorage['dsh-unread-folders.pins']`；置顶时调 `workspaces.insertBefore(id, 第一个非置顶工作区)`，把文件夹挪到置顶块末尾，顺序持久化到核心 registry。
+- 名字后面挂一个小标签「置顶」（`.dsh-unread-folders-pin`，半透明描边，9px）。
+- 活跃自动置顶只在非置顶块内排序，不会把置顶的文件夹挤下去；置顶的文件夹也不参与自动置顶。
+
 ## 目录
 
 | 文件 | 作用 |
