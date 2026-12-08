@@ -7,6 +7,69 @@ window.__ModuleLoader__.load({
     const STYLE_ID = 'dsh-unread-folders-style'
     let latest = { counts: new Map(), running: new Set() }
 
+    // 「有新消息的文件夹置顶」：记录上一轮活跃集合，只对「刚变活跃」的工作区做一次上移，
+    // 顺序写入核心的 workspace registry（与拖拽排序同一个接口），刷新后依然有效。
+    let pluginCtx = null
+    let lastOrder = []
+    let prevActive = null
+    let promoteQueue = []
+    let promoting = false
+    const promoted = new Set()
+
+    function workspaceService() {
+      const read = (host) => {
+        try {
+          const value = host && typeof host.get === 'function' ? host.get('workspaces') : undefined
+          return value && typeof value.insertBefore === 'function' ? value : undefined
+        } catch {
+          return undefined
+        }
+      }
+      return read(pluginCtx) || read(pluginCtx && pluginCtx.reflect) || null
+    }
+
+    function pumpPromotions() {
+      if (promoting) return
+      const service = workspaceService()
+      if (!service) return
+      while (promoteQueue.length) {
+        const id = promoteQueue.shift()
+        if (promoted.has(id) || !lastOrder.includes(id)) continue
+        const index = lastOrder.indexOf(id)
+        if (index <= 0) continue
+        promoted.add(id)
+        const anchor = lastOrder.find(other => other !== id)
+        if (anchor === undefined) continue
+        promoting = true
+        Promise.resolve()
+          .then(() => service.insertBefore(id, anchor))
+          .catch(error => console.warn('[dsh-unread-folders] 置顶失败', error))
+          .finally(() => { promoting = false; setTimeout(pumpPromotions, 400) })
+        return
+      }
+    }
+
+    function orderByActivity(workspaces, state) {
+      const items = Array.isArray(workspaces?.items) ? workspaces.items : []
+      lastOrder = items.map(item => String(item.workspaceId))
+      const active = new Set()
+      state.running.forEach(id => { if (id) active.add(id) })
+      state.counts.forEach((_count, id) => { if (id) active.add(id) })
+      for (const id of [...promoted]) if (!active.has(id)) promoted.delete(id)
+      if (prevActive === null) {
+        prevActive = active
+        return
+      }
+      const fresh = []
+      for (const id of lastOrder) {
+        if (active.has(id) && !prevActive.has(id) && !promoted.has(id)) fresh.push(id)
+      }
+      prevActive = active
+      if (!fresh.length) return
+      promoteQueue = fresh
+      pumpPromotions()
+    }
+
     function snapshot(workspaces, status) {
       const counts = new Map()
       const running = new Set()
@@ -114,7 +177,9 @@ window.__ModuleLoader__.load({
       const workspaces = props.useWorkspaces ? props.useWorkspaces(value => value) : undefined
       const status = props.useSessionStatus ? props.useSessionStatus(value => value) : undefined
       useLayoutEffect(() => {
-        paint(snapshot(workspaces, status))
+        const state = snapshot(workspaces, status)
+        paint(state)
+        orderByActivity(workspaces, state)
       })
       return null
     }
@@ -122,6 +187,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'uiWorkspace', 'contextMenus'],
       apply(ctx) {
+        pluginCtx = ctx
         ctx.effect(() => {
           if (!document.getElementById(STYLE_ID)) {
             const style = document.createElement('style')
