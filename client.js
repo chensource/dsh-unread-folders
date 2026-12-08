@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const { useLayoutEffect } = React
 
     const STYLE_ID = 'dsh-unread-folders-style'
-    let latest = { counts: new Map(), running: new Set() }
+    let latest = { counts: new Map(), running: new Set(), runningCounts: new Map() }
 
     // 「有新消息的文件夹置顶」：记录上一轮活跃集合，只对「刚变活跃」的工作区做一次上移，
     // 顺序写入核心的 workspace registry（与拖拽排序同一个接口），刷新后依然有效。
@@ -199,12 +199,14 @@ window.__ModuleLoader__.load({
     function snapshot(workspaces, status) {
       const counts = new Map()
       const running = new Set()
+      const runningCounts = new Map()
       const seen = new Set()
       const archived = new Set(workspaces?.archivedSessionIds ?? [])
       const items = Array.isArray(workspaces?.items) ? workspaces.items : []
       for (const workspace of items) {
         let count = 0
         let busy = false
+        let busyCount = 0
         for (const id of workspace.sessionIds ?? []) {
           if (archived.has(id)) continue
           const value = status?.get(id)
@@ -212,6 +214,7 @@ window.__ModuleLoader__.load({
           if (value.running === true) {
             seen.add(id)
             busy = true
+            busyCount += 1
             continue
           }
           if (value.completionUnread === true) {
@@ -221,19 +224,24 @@ window.__ModuleLoader__.load({
         }
         if (count > 0) counts.set(String(workspace.workspaceId), count)
         if (busy) running.add(String(workspace.workspaceId))
+        if (busyCount > 0) runningCounts.set(String(workspace.workspaceId), busyCount)
       }
       let loose = 0
       let looseBusy = false
+      let looseBusyCount = 0
       if (status && typeof status.forEach === 'function') {
         status.forEach((value, id) => {
           if (seen.has(id) || archived.has(id)) return
-          if (value?.running === true) looseBusy = true
-          else if (value?.completionUnread === true) loose += 1
+          if (value?.running === true) {
+            looseBusy = true
+            looseBusyCount += 1
+          } else if (value?.completionUnread === true) loose += 1
         })
       }
       if (loose > 0) counts.set('', loose)
       if (looseBusy) running.set('', true)
-      return { counts, running }
+      if (looseBusyCount > 0) runningCounts.set('', looseBusyCount)
+      return { counts, running, runningCounts }
     }
 
     function parts(row) {
@@ -276,11 +284,12 @@ window.__ModuleLoader__.load({
       rows.forEach(row => {
         const key = row.getAttribute('data-row-key').slice('workspace:'.length)
         const count = state.counts.get(key) || 0
-        const busy = state.running.has(key)
+        const busyCount = state.runningCounts?.get(key) || 0
         const { spin, badge } = parts(row)
         used.add(spin)
         used.add(badge)
-        spin.hidden = !busy
+        spin.hidden = busyCount === 0
+        if (busyCount > 0) spin.title = '这个文件夹里有 ' + busyCount + ' 个会话正在运行'
         if (count > 0) {
           badge.textContent = String(count)
           badge.hidden = false
