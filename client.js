@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     // 顺序写入核心的 workspace registry（与拖拽排序同一个接口），刷新后依然有效。
     let pluginCtx = null
     let lastOrder = []
+    let lastItems = []
     let prevActive = null
     let promoteQueue = []
     let promoting = false
@@ -51,6 +52,7 @@ window.__ModuleLoader__.load({
 
     function orderByActivity(workspaces, state) {
       const items = Array.isArray(workspaces?.items) ? workspaces.items : []
+      lastItems = items
       lastOrder = items.map(item => String(item.workspaceId))
       const active = new Set()
       state.running.forEach(id => { if (id) active.add(id) })
@@ -68,6 +70,130 @@ window.__ModuleLoader__.load({
       if (!fresh.length) return
       promoteQueue = fresh
       pumpPromotions()
+    }
+
+    // 「移动到文件夹」：核心里会话的归属就是它的工作目录，没有跨工作区搬移的接口
+    // （attachSession 会校验会话 header.cwd === 工作区路径，insertSessionBefore 只在本工作区内排序）。
+    // 所以这里做的是：在目标文件夹新开一个会话，把原会话最近的对话作为交接文本发过去，原会话保留。
+    function remoteSession() {
+      const candidates = []
+      try { if (pluginCtx && typeof pluginCtx.get === 'function') candidates.push(pluginCtx.get('remote.session')) } catch { /* 未注册 */ }
+      try { if (pluginCtx && pluginCtx.remote) candidates.push(pluginCtx.remote.session) } catch { /* 未注入 */ }
+      for (const session of candidates) {
+        if (session && typeof session.create === 'function' && typeof session.prompt === 'function') return session
+      }
+      return null
+    }
+
+    function uuid() {
+      try { return crypto.randomUUID() } catch { return 'move-' + Date.now() + '-' + Math.random().toString(16).slice(2) }
+    }
+
+    function timeZone() {
+      try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return undefined }
+    }
+
+    function baseName(path) {
+      const parts = String(path || '').split(/[\\/]+/).filter(Boolean)
+      return parts.length ? parts[parts.length - 1] : ''
+    }
+
+    function messageBlocks(data) {
+      if (!data || typeof data !== 'object') return []
+      if (Array.isArray(data.content)) return data.content
+      if (data.message && Array.isArray(data.message.content)) return data.message.content
+      return []
+    }
+
+    function excerptOf(records) {
+      const rows = []
+      for (const record of Array.isArray(records) ? records : []) {
+        const event = record && record.event
+        if (!event) continue
+        const who = event.type === 'user/message' ? '用户'
+          : event.type === 'assistant/message' ? '助手'
+          : null
+        if (!who) continue
+        const text = messageBlocks(event.data)
+          .filter(block => block && block.type === 'text' && typeof block.text === 'string')
+          .map(block => block.text.trim())
+          .filter(Boolean)
+          .join('\n')
+        if (text) rows.push(who + '：' + text)
+      }
+      const joined = rows.join('\n\n')
+      return joined.length > 6000 ? '…（前面省略）\n' + joined.slice(joined.length - 6000) : joined
+    }
+
+    async function buildHandoff(sessionId, workspace) {
+      const own = lastItems.find(item => (item.sessionIds ?? []).includes(sessionId))
+      let excerpt = ''
+      const session = remoteSession()
+      if (session && typeof session.page === 'function') {
+        try {
+          const page = await session.page({ address: { kind: 'session', sessionId }, maxMessages: 16 })
+          if (page && page.ok === true) excerpt = excerptOf(page.value && page.value.records)
+        } catch (error) {
+          console.warn('[dsh-unread-folders] 读取原会话失败', error)
+        }
+      }
+      const lines = ['【换文件夹交接】', '原会话 id：' + sessionId]
+      if (own && own.title) lines.push('原会话标题：' + own.title)
+      if (own && own.path) lines.push('原工作目录：' + own.path)
+      lines.push('新工作目录：' + (workspace.path || ''))
+      lines.push('')
+      lines.push(excerpt || '（原会话最近的消息没读到，只有上面的信息）')
+      lines.push('')
+      lines.push('请接着上面的工作继续。原会话还留在原来的文件夹，需要对照细节可以回去看。')
+      return lines.join('\n')
+    }
+
+    function toast(message, bad) {
+      try {
+        const node = document.createElement('div')
+        node.textContent = message
+        node.style.cssText = [
+          'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483000',
+          'max-width:360px', 'padding:8px 12px', 'border-radius:8px',
+          'font-size:12px', 'line-height:18px', 'box-shadow:0 6px 24px rgba(0,0,0,.35)',
+          bad ? 'background:#43212a;color:#ffb4c0' : 'background:#1d2b24;color:#a7f3c9',
+        ].join(';')
+        document.body.appendChild(node)
+        setTimeout(() => node.remove(), bad ? 6000 : 3000)
+      } catch { /* 静默 */ }
+    }
+
+    function failureText(result) {
+      const error = result && result.error
+      if (!error) return '未知错误'
+      return [error.code, error.message].filter(Boolean).join(': ') || '未知错误'
+    }
+
+    async function moveToFolder(sessionId, workspace) {
+      const session = remoteSession()
+      if (!session) { toast('会话服务不可用，移动失败', true); return }
+      const handoff = await buildHandoff(sessionId, workspace)
+      const created = await session.create({ workspaceId: workspace.workspaceId })
+      if (!created || created.ok !== true) { toast('新建会话失败 — ' + failureText(created), true); return }
+      const newId = created.value && created.value.sessionId
+      if (!newId) { toast('新建会话没有返回 id，移动失败', true); return }
+      const sent = await session.prompt({
+        requestId: uuid(),
+        sessionId: newId,
+        mode: 'queue',
+        content: [{ type: 'text', text: handoff }],
+        clientTimeZone: timeZone(),
+      })
+      if (!sent || sent.ok !== true) { toast('交接消息发送失败 — ' + failureText(sent), true); return }
+      const label = workspace.title || baseName(workspace.path) || '目标文件夹'
+      toast('已在「' + label + '」新开会话继续')
+      try {
+        if (pluginCtx.uiWorkspace && typeof pluginCtx.uiWorkspace.openSession === 'function') {
+          pluginCtx.uiWorkspace.openSession(newId)
+        }
+      } catch (error) {
+        console.warn('[dsh-unread-folders] 打开新会话失败', error)
+      }
     }
 
     function snapshot(workspaces, status) {
@@ -185,7 +311,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'uiWorkspace', 'contextMenus'],
+      inject: ['slots', 'uiWorkspace', 'contextMenus', 'remote'],
       apply(ctx) {
         pluginCtx = ctx
         ctx.effect(() => {
@@ -287,6 +413,33 @@ window.__ModuleLoader__.load({
             run: () => ctx.uiWorkspace.archiveSession(target.sessionId),
           }],
         }), 'dsh-unread-folders: delete menu')
+
+        // 「移动到文件夹」菜单项：核心没有跨工作区搬会话的能力（归属由 cwd 决定），
+        // 这里做成「在目标文件夹新开会话 + 交接原会话最近的对话」，原会话保留在原文件夹。
+        ctx.effect(() => ctx.contextMenus.register({
+          id: 'unread-folders.move',
+          target: 'session',
+          order: 690,
+          resolve: target => {
+            if (!target || !target.sessionId) return []
+            const items = Array.isArray(lastItems) ? lastItems : []
+            const own = items.find(item => (item.sessionIds ?? []).includes(target.sessionId))
+            const choices = items
+              .filter(item => item && item.workspaceId !== (own && own.workspaceId))
+              .slice(0, 24)
+            if (!choices.length) return []
+            return [{
+              id: 'move',
+              label: '移动到文件夹',
+              separatorBefore: true,
+              children: choices.map(item => ({
+                id: 'move-' + item.workspaceId,
+                label: item.title || baseName(item.path) || item.workspaceId,
+                run: () => moveToFolder(target.sessionId, item),
+              })),
+            }]
+          },
+        }), 'dsh-unread-folders: move menu')
       },
     }
   },

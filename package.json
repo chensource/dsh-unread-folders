@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-unread-folders",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "在每个工作区文件夹名字后面显示还没点开的完成会话数，有会话运行时显示转圈指示，新消息所在的文件夹自动置顶。",
+  "description": "在每个工作区文件夹名字后面显示还没点开的完成会话数，有会话运行时显示转圈指示，新消息所在的文件夹自动置顶，会话右键可「移动到文件夹」在新文件夹继续。",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
